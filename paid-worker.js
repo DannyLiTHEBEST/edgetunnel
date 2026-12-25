@@ -1,4 +1,7 @@
 import upstreamWorker from './_worker.js';
+import { billingPeriod } from './paid/billing.mjs';
+import typography from './paid/serif.html';
+import monthlyPanel from './paid/monthly.html';
 
 // Cloudflare Workers Paid 默认包含 10,000,000 次请求/月。
 // 可在 Cloudflare 环境变量中覆盖：
@@ -9,25 +12,6 @@ const 默认月请求上限 = 10_000_000;
 function 获取请求上限(env) {
 	const value = Number.parseInt(String(env?.CF_REQUEST_LIMIT ?? ''), 10);
 	return Number.isFinite(value) && value > 0 ? value : 默认月请求上限;
-}
-
-function 获取计费周期起点(env, now = new Date()) {
-	const configured = Number.parseInt(String(env?.CF_BILLING_DAY ?? '1'), 10);
-	const billingDay = Number.isFinite(configured) ? Math.min(31, Math.max(1, configured)) : 1;
-	const year = now.getUTCFullYear();
-	const month = now.getUTCMonth();
-	const daysThisMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
-	let start = new Date(Date.UTC(year, month, Math.min(billingDay, daysThisMonth), 0, 0, 0, 0));
-
-	if (now < start) {
-		const previousMonth = new Date(Date.UTC(year, month - 1, 1));
-		const previousYear = previousMonth.getUTCFullYear();
-		const previousMonthIndex = previousMonth.getUTCMonth();
-		const daysPreviousMonth = new Date(Date.UTC(previousYear, previousMonthIndex + 1, 0)).getUTCDate();
-		start = new Date(Date.UTC(previousYear, previousMonthIndex, Math.min(billingDay, daysPreviousMonth), 0, 0, 0, 0));
-	}
-
-	return start;
 }
 
 async function 获取Cloudflare月度用量(Email, GlobalAPIKey, AccountID, APIToken, env) {
@@ -54,7 +38,7 @@ async function 获取Cloudflare月度用量(Email, GlobalAPIKey, AccountID, APIT
 		}
 
 		const now = new Date();
-		const periodStart = 获取计费周期起点(env, now);
+		const period = billingPeriod(env.CF_BILLING_DAY, now);
 		const headers = APIToken
 			? { ...baseHeaders, Authorization: `Bearer ${APIToken}` }
 			: { ...baseHeaders, 'X-AUTH-EMAIL': Email, 'X-AUTH-KEY': GlobalAPIKey };
@@ -72,7 +56,7 @@ async function 获取Cloudflare月度用量(Email, GlobalAPIKey, AccountID, APIT
 				variables: {
 					AccountID,
 					filter: {
-						datetime_geq: periodStart.toISOString(),
+						datetime_geq: period.periodStart,
 						datetime_leq: now.toISOString()
 					}
 				}
@@ -95,7 +79,8 @@ async function 获取Cloudflare月度用量(Email, GlobalAPIKey, AccountID, APIT
 			workers,
 			total,
 			max,
-			periodStart: periodStart.toISOString(),
+			...period,
+			// periodEnd 是本次查询截止时间；nextResetAt 才是下一次重置时间。
 			periodEnd: now.toISOString()
 		};
 	} catch (error) {
@@ -141,6 +126,24 @@ function 写入订阅用量头(response, usage) {
 	});
 }
 
+// 上游从独立的静态站点实时获取页面。只在返回时附加定制内容，不保存页面副本。
+function 定制后台页面(response, admin) {
+	let mainDocument = true;
+	const rewriter = new HTMLRewriter()
+		.on('head', { element(head) {
+			// 内嵌工具的 srcdoc 模板也有 head，需要字体、无需月度统计脚本。
+			head.append(typography, { html: true });
+			if (mainDocument && admin) head.append(monthlyPanel, { html: true });
+			mainDocument = false;
+		} })
+		.on('link[href^="https://fonts.googleapis.com/css2?family=Inter:"]', { element(link) { link.remove(); } });
+	const page = rewriter.transform(response);
+	page.headers.set('Cache-Control', 'private, no-store');
+	page.headers.delete('ETag');
+	page.headers.delete('Last-Modified');
+	return page;
+}
+
 export default {
 	async fetch(request, env, ctx) {
 		const url = new URL(request.url);
@@ -149,6 +152,11 @@ export default {
 		// 先交给上游处理认证、代理、订阅生成等全部逻辑，避免改变原项目行为。
 		let response = await upstreamWorker.fetch(request, env, ctx);
 		if (!response || !response.ok) return response;
+
+		if (request.method === 'GET' && /^\/(?:admin(?:\/.*)?|login)$/i.test(path) &&
+			/^text\/html\b/i.test(response.headers.get('Content-Type'))) {
+			return 定制后台页面(response, /^\/admin/i.test(path));
+		}
 
 		if (path === '/admin/getCloudflareUsage') {
 			const usage = await 获取Cloudflare月度用量(
@@ -164,11 +172,12 @@ export default {
 			});
 		}
 
-		if (path === '/admin/config.json' && request.method === 'GET') {
+		if (path.toLowerCase() === '/admin/config.json' && request.method === 'GET') {
 			try {
 				const data = await response.clone().json();
 				const usage = await 从KV获取月度用量(env);
-				if (usage?.success && data?.CF) {
+				// 月度查询失败时不拿上游的单日用量冒充本月用量。外部 UsageAPI 仍原样返回。
+				if (usage && data?.CF) {
 					data.CF.Usage = usage;
 					const headers = new Headers(response.headers);
 					headers.set('Content-Type', 'application/json;charset=utf-8');

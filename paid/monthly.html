@@ -1,0 +1,130 @@
+<style id="paid-usage-style">
+	#cfUsageModule { font-variant-numeric: lining-nums tabular-nums; }
+	#cfUsageModule .cf-hero-label, #cfUsageModule .cf-head-nums,
+	#cfUsageModule .cf-ledger .k, #cfUsageModule .cf-hero-fig span { font-size: 14px; }
+	#cfUsageModule .cf-hero-fig b { font-size: 28px; letter-spacing: 0; }
+	#cfUsageModule .cf-ledger .v { font-size: 16px; }
+	#cfUsageModule .cf-ledger :is(.q, .s), #cfUsageModule .cf-ledger .k small { font-size: 13px; }
+	#cfUsageModule .cf-lhead, #cfUsageModule .cf-state, #cfUsageModule .cf-reset .stamp { font-size: 12px; }
+	#cfUsageModule .cf-reset .paid-period {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 4px 18px;
+		flex: 1;
+		font-size: 14px;
+	}
+	#cfUsageModule .paid-period > span { white-space: nowrap; }
+	#cfUsageModule .paid-period .cd { font-size: 16px; }
+	html:not(.dark-mode) #cfUsageModule .paid-period .cd { color: #b45309; }
+	#cfUsageModule .paid-period time { color: var(--cf-ink); font-weight: 600; }
+	@media (min-width: 961px) {
+		#cfUsageModule .paid-period > span + span { border-left: 1px solid var(--cf-line); padding-left: 18px; }
+	}
+	@media (max-width: 960px) {
+		#cfUsageModule .cf-ledger .k small { display: none; }
+		#cfUsageModule .cf-reset .paid-period { gap: 3px 14px; font-size: 13px; }
+		#cfUsageModule .cf-reset .ic { align-self: flex-start; margin-top: 4px; }
+	}
+	@media (max-width: 640px) {
+		#cfUsageModule .cf-ledger li, #cfUsageModule .cf-lhead {
+			grid-template-columns: minmax(0, 1fr) 5.5rem 3.5rem;
+			gap: 6px;
+		}
+		#cfUsageModule .cf-ledger .k { gap: 6px; font-size: 13px; }
+		#cfUsageModule .cf-ledger .v, #cfUsageModule .paid-period .cd { font-size: 15px; }
+		#cfUsageModule .cf-reset .paid-period { flex-direction: column; }
+		#cfUsageModule .cf-reset .spacer { display: none; }
+	}
+</style>
+<script data-cfasync="false" id="paid-monthly">
+document.addEventListener('DOMContentLoaded', () => {
+	// 验证提示是上游在请求完成后才写入的。外部 UsageAPI 不假定计费周期。
+	const status = document.getElementById('cloudflareStatus');
+	if (status) new MutationObserver(() => {
+		const text = status.textContent;
+		const external = document.getElementById('cloudflareAuthMethod')?.value === 'usageapi';
+		if (text.includes('今天的请求配额')) {
+			status.textContent = text.replace('今天的请求配额', external ? '请求配额' : '本月请求配额');
+		}
+	}).observe(status, { childList: true });
+
+	const panel = document.getElementById('cfUsageModule');
+	const footer = panel?.querySelector('.cf-reset .txt');
+	const label = panel?.querySelector('.cf-hero-label');
+	const hint = panel?.querySelector('#cfLeftCount')?.parentElement.querySelector('small');
+	if (!panel || !footer || !label) return;
+
+	const beijing = new Intl.DateTimeFormat('zh-CN', {
+		timeZone: 'Asia/Shanghai', year: 'numeric', month: 'long', day: 'numeric',
+		hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+	});
+	let resetAt, countdown, retryAfter = 0;
+
+	// 跨月时只刷新统计数字，保留用户正在编辑的表单和折叠状态。
+	async function refreshUsage() {
+		retryAfter = Infinity;
+		try {
+			const response = await fetch('/admin/config.json', { cache: 'no-store', redirect: 'error' });
+			if (!response.ok) throw new Error();
+			const usage = (await response.json()).CF?.Usage;
+			if (!usage?.success || !(Date.parse(usage.nextResetAt) > resetAt)) throw new Error();
+			currentConfig.CF.Usage = usage;
+			if (typeof originalConfig !== 'undefined' && originalConfig?.CF) originalConfig.CF.Usage = usage;
+			updateCFUsageDisplay(usage);
+		} catch {
+			countdown.textContent = '用量更新失败，稍后重试';
+		} finally {
+			retryAfter = Date.now() + 60000;
+		}
+	}
+
+	function tick() {
+		if (document.hidden) return;
+		const now = Date.now();
+		const seconds = Math.ceil((resetAt - now) / 1000);
+		if (seconds <= 0) {
+			if (now >= retryAfter) {
+				countdown.textContent = '正在更新…';
+				refreshUsage();
+			}
+			return;
+		}
+		if (panel.classList.contains('collapsed')) return;
+		const clock = [Math.floor(seconds / 3600) % 24, Math.floor(seconds / 60) % 60, seconds % 60];
+		countdown.textContent = `${Math.floor(seconds / 86400)} 天 ${clock.map(n => String(n).padStart(2, '0')).join(':')}`;
+	}
+
+	function renderPeriod() {
+		const usage = typeof currentConfig === 'object' && currentConfig?.CF?.Usage;
+		const next = Date.parse(usage?.nextResetAt);
+		if (!usage?.success || !Number.isFinite(next)) return;
+		if (!countdown) {
+			// 保留上游的状态徽标、用量明细和进度条。移除旧 #countdown 后，日计时器自行退出。
+			const title = [...label.childNodes].find(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+			if (title) title.textContent = '本月请求用量';
+			footer.classList.add('paid-period');
+			footer.innerHTML = `<span>距月度重置 <span class="cd" role="timer"></span></span>
+				<span>北京时间 <time></time></span><span>月配额 <b id="cfDailyQuota"></b></span>`;
+			countdown = footer.querySelector('.cd');
+			setInterval(tick, 1000);
+			document.addEventListener('visibilitychange', tick);
+		}
+		resetAt = next;
+		const time = footer.querySelector('time');
+		time.dateTime = usage.nextResetAt;
+		time.textContent = beijing.format(next);
+		footer.querySelector('#cfDailyQuota').textContent = Number(usage.max).toLocaleString('en-US');
+		if (hint) {
+			const shortMonth = usage.billingDay > 28 ? '（短月取月末）' : '';
+			const clock = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit' });
+			hint.textContent = `每月 ${usage.billingDay} 日${shortMonth} ${clock.format(next)} 重置（北京时间）`;
+		}
+		tick();
+	}
+
+	// 只监听用量模块本身的渲染信号，不修改上游脚本或全局定时器。
+	new MutationObserver(renderPeriod).observe(panel, { attributes: true, attributeFilter: ['data-state', 'style', 'class'] });
+	renderPeriod();
+});
+</script>

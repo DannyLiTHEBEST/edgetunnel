@@ -1,0 +1,15 @@
+<style id="paid-serif">
+	/* 使用本机衬线字体。编辑器、测量层和高亮层必须使用相同的字形与字宽。 */
+	:root {
+		--paid-serif: Cambria, Charter, "Noto Serif SC", "Source Han Serif SC", "Noto Serif CJK SC",
+			"Songti SC", STSong, "Times New Roman", SimSun, serif;
+	}
+	@layer paid-typography {
+		html, body, body *, ::placeholder, ::file-selector-button {
+			font-family: var(--paid-serif) !important;
+		}
+	}
+	.line-editor, .line-editor * { font-kerning: none; font-variant-ligatures: none; }
+	h1, h2, h3, .module-label { letter-spacing: .025em; }
+	button, input, select, textarea { font-variant-numeric: lining-nums; }
+</style>
