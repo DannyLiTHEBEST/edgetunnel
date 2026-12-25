@@ -58,6 +58,7 @@ jobs:
           git config user.name "GH Action - Upstream Sync"
           git config user.email "action@github.com"
           git fetch origin main
+          paid_head=$(git rev-parse HEAD)
 
           if ! git merge --no-ff --no-edit origin/main; then
             echo "[Error] 合并 main 到 paid-custom 产生冲突；未推送任何改动，请手动处理冲突。"
@@ -65,4 +66,33 @@ jobs:
             exit 1
           fi
 
+          # 仅允许在 paid-custom 中主动修改定制层；上游的普通更新仍然照常合并。
+          if ! git diff --quiet "$paid_head" HEAD -- paid-worker.js paid/; then
+            echo "::error::上游合并修改了定制文件，已停止推送 paid-custom。"
+            exit 1
+          fi
+          python3 - "$paid_head" <<'PY'
+          import subprocess, sys, tomllib
+
+          def settings(ref):
+              raw = subprocess.check_output(['git', 'show', ref + ':wrangler.toml'], text=True)
+              cfg = tomllib.loads(raw)
+              return cfg['name'], cfg['main'], cfg['vars']['CF_BILLING_DAY'], cfg['vars']['CF_REQUEST_LIMIT']
+
+          if settings(sys.argv[1]) != settings('HEAD'):
+              sys.exit('::error::Worker 名称、入口或计费配置发生改变，已停止推送 paid-custom。')
+          PY
+          node --test paid/billing.test.mjs
           git push origin paid-custom
+
+      # 页面独立于 _worker.js 发布，即使当天没有新提交，也检查关键接口是否仍然存在。
+      - name: Check upstream admin page compatibility
+        run: |
+          page="$RUNNER_TEMP/edgetunnel-admin.html"
+          curl -fsSL --max-time 30 --retry 2 https://edt-pages.github.io/admin/ -o "$page"
+          for marker in cfUsageModule cf-hero-label cfLeftCount cf-reset currentConfig updateCFUsageDisplay; do
+            if ! grep -Fq "$marker" "$page"; then
+              echo "::error::上游管理页缺少 $marker，请检查月度用量显示是否需要适配。"
+              exit 1
+            fi
+          done
