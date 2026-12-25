@@ -6,7 +6,7 @@ import monthlyPanel from './paid/monthly.html';
 // Cloudflare Workers Paid 默认包含 10,000,000 次请求/月。
 // 可在 Cloudflare 环境变量中覆盖：
 //   CF_REQUEST_LIMIT = 10000000
-//   CF_BILLING_DAY   = 1   // 1-31；如需与实际续费日一致，可设置为续费日
+//   CF_BILLING_DAY   = Workers Paid 续费日（1-31，未配置时默认为 1）
 const 默认月请求上限 = 10_000_000;
 
 function 获取请求上限(env) {
